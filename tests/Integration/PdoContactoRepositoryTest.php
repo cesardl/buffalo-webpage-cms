@@ -104,8 +104,8 @@ final class PdoContactoRepositoryTest extends RepositoryTestCase
 
     public function testFourByteCharactersSurvive(): void
     {
-        // The column is utf8mb4 for this: on the utf8 the other tables use,
-        // the insert would fail outright.
+        // The column is utf8mb4 for this: on utf8, which the other tables
+        // used until MySQL 9, the insert would fail outright.
         $id = $this->guardar(comentarios: 'Me encantó la B15 🏍️');
 
         self::assertSame('Me encantó la B15 🏍️', $this->fila($id)['comentarios']);
