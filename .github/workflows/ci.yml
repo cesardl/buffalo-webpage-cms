@@ -17,10 +17,9 @@ jobs:
     # a stand-in server that routes differently.
     services:
       mysql:
-        image: mysql:8.0
+        image: mysql:9.7.4.1
         env:
           MYSQL_ROOT_PASSWORD: rootroot
-          MYSQL_DATABASE: buffalo9_portal
         ports: ['3306:3306']
         options: >-
           --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -prootroot"
@@ -32,24 +31,21 @@ jobs:
       BUFFALO_DB_HOST: 127.0.0.1
       BUFFALO_DB_PORT: '3306'
       BUFFALO_DB_NAME: buffalo9_portal
-      BUFFALO_DB_USER: buffalo9_root
+      BUFFALO_DB_USER: buffalo_user
       BUFFALO_DB_PASS: r00tr00t
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Create the application user
+      # The same two scripts a new installation runs, so CI is what proves they
+      # work -- and everything after them runs as buffalo_user, never as root.
+      - name: Create the database and its user
         run: |
-          mysql -h 127.0.0.1 -uroot -prootroot -e "
-            CREATE USER '${BUFFALO_DB_USER}'@'%' IDENTIFIED BY '${BUFFALO_DB_PASS}';
-            GRANT ALL PRIVILEGES ON ${BUFFALO_DB_NAME}.* TO '${BUFFALO_DB_USER}'@'%';"
+          sed "s/<password>/${BUFFALO_DB_PASS}/" database/buffalo_db_user.sql \
+            | mysql -h 127.0.0.1 -uroot -prootroot
 
       - name: Load the schema and seed data
-        # utf8mb4 on the client, or the Spanish accents double-encode on the
-        # way in and every assertion about them passes for the wrong reason.
-        run: |
-          mysql -h 127.0.0.1 -uroot -prootroot --default-character-set=utf8mb4 \
-            "${BUFFALO_DB_NAME}" < database/buffalo_data.sql
+        run: mysql -h 127.0.0.1 -uroot -prootroot "${BUFFALO_DB_NAME}" < database/buffalo_data.sql
 
       - name: Install dependencies
         run: |
