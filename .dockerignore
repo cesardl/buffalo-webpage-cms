@@ -14,3 +14,5 @@ bin
 vendor
 phpunit.xml.dist
 .github
+.env
+.env.example

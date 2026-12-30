@@ -7,7 +7,10 @@ declare(strict_types=1);
  *
  *   php bin/migrate-passwords.php
  *
- * Three steps, all idempotent, so re-running it is harmless:
+ * Three steps, all idempotent, so re-running it is harmless. The seed creates
+ * the table the first two are after, so on a new database only the third has
+ * work to do. The first two are DDL, which buffalo_user is not granted: for a
+ * database that still needs them, run this as an account that may ALTER.
  *
  *  1. usuario is the only MyISAM table left. That means writes to it ignore
  *     transactions, so the repository tests could not roll back and a failed

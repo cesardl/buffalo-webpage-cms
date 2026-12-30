@@ -7,3 +7,8 @@ nbproject/
 /vendor/
 .phpunit.result.cache
 .phpunit.cache/
+/coverage/
+/.scannerwork/
+
+# the password of the development database; .env.example is committed
+.env

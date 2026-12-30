@@ -14,15 +14,24 @@ No PHP or Composer on the host — everything runs through containers.
 
 ```
 docker build -t buffalo-webpage:local .
-docker run -d --name buffalo-webpage -p 8092:80 -e BUFFALO_DB_HOST=... -e BUFFALO_DB_PORT=... -e BUFFALO_DB_NAME=... -e BUFFALO_DB_USER=... -e BUFFALO_DB_PASS=... buffalo-webpage:local
+docker run -d --name buffalo-webpage -p 8092:80 --add-host cesardl-desktop:host-gateway --env-file .env buffalo-webpage:local
 ```
 
 `Buffalo\Config` throws naming every missing variable rather than defaulting, so a half-configured container fails at once instead of connecting somewhere unexpected.
 
-`database/buffalo_data.sql` is the schema and seed. Import it with `--default-character-set=utf8mb4`, or the Spanish accents get double-encoded on the way in. Then run the two migrations, both idempotent:
+The database is **MySQL 9.7** (`mysql:9.7.4.1`): the `mysql-v9` container, `cesardl-desktop:3314`. Other projects share that server. A new database takes two scripts, as root:
+
+1. `database/buffalo_db_user.sql` creates `buffalo9_portal` and the account the application uses. It holds a `<password>` placeholder; its header has the one-line `sed` that fills it in.
+2. `database/buffalo_data.sql` is the schema and seed. It declares its own encoding, so it needs no `--default-character-set`.
+
+**The application signs in as `buffalo_user`, which may `SELECT`, `INSERT`, `UPDATE` and `DELETE` and nothing else.** Its password goes in `.env` (copy `.env.example`), which git ignores; never put it in a committed file.
+
+Then run the two migrations, both idempotent:
 
 - `bin/migrate-passwords.php` converts `usuario` to InnoDB, widens `passwd` to 255 (bcrypt needs 60) and hashes anything still in clear text.
 - `bin/migrate-contacto.php` adds the `contacto` table to a database that predates the contact form. A database loaded from the seed already has it and the script says so.
+
+On a database loaded from the seed they only hash the password, so `buffalo_user` can run them. On an older one they also `CREATE` and `ALTER`: run them as an account that may, and do the same for any migration added later.
 
 A PHP 5.6 client cannot complete a `caching_sha2_password` handshake, which mattered before the port and no longer does; PDO on 8.3 handles it.
 
@@ -77,9 +86,9 @@ The three plugins the public site had carried since 2011 are gone. Each one call
 - The page is `GET /contactanos.html`; the form posts to `POST /contactanos.php`, which answers JSON so the page can report the result without navigating away. The confirmation is a `<dialog>` built from the values the server echoes back, as text nodes: they are whatever a stranger typed.
 - `ContactoValidator` is pure and holds `LIMITES`, which is both the column widths and the `maxlength` the template renders, so the form and the table cannot drift apart. Nombre, email and comentarios are required — without them there is nobody to answer and nothing to answer about. The browser is asked first (`required`, `type="email"`), and the server asks again, because the browser is not the only thing that can post here.
 - A hidden `web` field is a honeypot. Anything that fills it gets an ordinary success back and nothing is written; saying what gave it away is how a bot learns not to do it again. **This is not a captcha**, and it stops only the laziest spam.
-- `contacto` is the one table in `utf8mb4`. The others are `utf8`, which cannot hold anything outside the basic plane — an emoji in a comment would fail the insert outright.
+- Every table is `utf8mb4` / `utf8mb4_unicode_ci`. Until the move to MySQL 9 only `contacto` was, because `utf8` cannot hold anything outside the basic plane — an emoji in a comment would fail the insert outright.
 - `fecha_registro` is `NOW()`, which is the *database* server's clock. Here that container runs five hours behind the application container, so the stamps are Lima time while PHP thinks in UTC. The dates are carried as the strings MySQL returns, never parsed into PHP's timezone, which would quietly shift every one of them.
-- **A request is new until somebody attends it.** `estado` is `nueva` or `atendida`; attending one records `fecha_atencion` and `atendido_por`, and reopening clears both, so a waiting row never still claims it was handled. `atendido_por` holds a `usuario` id but declares no foreign key: `usuario` is MyISAM until `bin/migrate-passwords.php` converts it, and InnoDB cannot point a constraint at a MyISAM table. The inbox reads the name through a `LEFT JOIN`, because the name is what the screen shows.
+- **A request is new until somebody attends it.** `estado` is `nueva` or `atendida`; attending one records `fecha_atencion` and `atendido_por`, and reopening clears both, so a waiting row never still claims it was handled. `atendido_por` holds a `usuario` id but declares no foreign key: `usuario` was MyISAM when the column was added, and InnoDB cannot point a constraint at a MyISAM table. The seed creates it as InnoDB now, so the constraint is possible; it has not been added. The inbox reads the name through a `LEFT JOIN`, because the name is what the screen shows.
 - Requests are never edited and never deleted. The screen reads and resolves; the message is somebody's and the record of it is the point.
 
 ### The administrator console
@@ -152,7 +161,15 @@ docker run --rm -v "$(pwd -W):/app" -w /app --network <net> -e BUFFALO_DB_... bu
 
 Values that vary per run are normalised at capture time, or every comparison would fail: the CSRF token becomes `CSRF_TOKEN`, redirects are recorded relative to the base URL, and Apache's own redirect body — which names the host, the port and the server version — loses the base URL and has its `<address>` line replaced. A capture taken from `http://127.0.0.1:8093` has to match one taken from `http://localhost:8092`, because CI serves the application on port 80. Snapshots are marked `-text` in `.gitattributes` so git stores them byte for byte.
 
-`.github/workflows/ci.yml` runs both of these on every push, against a MySQL 8 service and the image that actually ships.
+`.github/workflows/ci.yml` runs both of these on every push, against a MySQL 9.7 service and the image that actually ships, signed in as `buffalo_user`.
+
+**SonarQube Cloud** is the last step of the same workflow, on pull requests and on `master`. Its settings are in `sonar-project.properties`.
+
+- It needs the `SONAR_TOKEN` repository secret and is skipped without it, as on fork and Dependabot pull requests.
+- **Keep Automatic Analysis off in SonarQube Cloud**: the scan in CI fails while it is on.
+- The tests run in the shipping image plus `pcov`, built on the spot; the image itself has no coverage driver. The repository is mounted at its own path there, because the report holds absolute paths and Sonar has to find the same files.
+- **Coverage counts PHPUnit only, never the golden master.** The repositories are at 98% and the controllers at 0%, for 37% of `src/`. The quality gate the other projects use wants 80% on new code, so a pull request that adds much to a controller fails it unless it brings a unit test.
+- Passwords stay off the command line in `ci.yml` (`MYSQL_PWD`, not `-p`). Sonar reports one there as a blocker, throwaway or not.
 
 What the harness cannot see: it adds a CSRF token to every POST it sends, so a page whose own JavaScript forgets one still looks right in the snapshots. That is how the administrator's vehicle-class dropdown came to answer 403 for a while with all 32 routes still matching.
 
@@ -162,13 +179,15 @@ The `action*.php` endpoints are covered only signed out, where they exit before 
 
 A failing `verify-golden.sh` on a developer machine usually means the database has moved, not the code: the snapshots render live data, so one product edited through the administrator is drift, and so is one contact request, since three admin snapshots pin the empty inbox.
 
-**So capture against a throwaway database, never against the one you are working in.** Start `mysql:8.0` and an application container on a private network, load `database/buffalo_data.sql` with `--default-character-set=utf8mb4`, create `buffalo9_root`, run both `bin/migrate-*.php`, and point `capture-golden.sh` at that port. Every public snapshot comes back byte-identical that way, which is how the long-running local drift was shown to be data and nothing else. Re-capturing against a working database writes its test rows into the reference.
+**So capture against a throwaway database, never against the one you are working in.** Start `mysql:9.7.4.1` and an application container on a private network, run the two scripts in `database/`, run both `bin/migrate-*.php`, and point `capture-golden.sh` at that port. Every public snapshot comes back byte-identical that way, which is how the long-running local drift was shown to be data and nothing else. Re-capturing against a working database writes its test rows into the reference.
 
 ## Known gaps
 
 - The new-product form's JavaScript compares `.val()` against `0`, so none of its validation alerts can fire. It behaved that way before the port, and making them fire changes what the administrator does.
 - **SQL injection is gone** (everything is a prepared statement) and **passwords are hashed**, but the admin password in the seed is still `root`/`root`. Change it outside the repository.
 - The successful write paths of the three `Guardar*` controllers have no automated coverage.
+- **A product with colour combinations cannot be deleted.** `colorproducto` references it with `ON DELETE NO ACTION`, so MySQL refuses (error 1451), and every seeded product has colours. The page does not notice: the failure is answered with a 200, so `vehiculos.js` takes the row off the screen and it is back on the next load.
+- **An uncaught exception is printed to the visitor**, stack trace and file paths included, with a 200. The image ships no `php.ini`, so `display_errors` is on. Posting bytes that are not UTF-8 to the contact form is enough to see it.
 - **Nobody is told when a request arrives.** The inbox shows it and the menu counts it, but there is no email and no notification: somebody has to open the console to find out.
 - **The contact form has no captcha and no rate limit.** The honeypot is a speed bump; anything deliberate will walk past it and can write rows as fast as it can post.
 - **Four image paths in the data point at files that do not exist**, so B15, B12, B10 and B9 show broken zoom thumbnails, as do B15's three detail bullets. The rows name `images/zoom/productos_img1_small.jpg` and `_img2_small.jpg`, and the same two names under `images/detalle/`.
