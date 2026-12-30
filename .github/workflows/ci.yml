@@ -22,7 +22,7 @@ jobs:
           MYSQL_ROOT_PASSWORD: rootroot
         ports: ['3306:3306']
         options: >-
-          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -prootroot"
+          --health-cmd="mysqladmin ping -h 127.0.0.1"
           --health-interval=5s
           --health-timeout=5s
           --health-retries=20
@@ -33,19 +33,26 @@ jobs:
       BUFFALO_DB_NAME: buffalo9_portal
       BUFFALO_DB_USER: buffalo_user
       BUFFALO_DB_PASS: r00tr00t
+      # root's, read by the mysql client in the two steps that need it.
+      MYSQL_PWD: rootroot
+      # Job level so the Sonar step's `if` can see it. Empty on fork and
+      # Dependabot pull requests.
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history for Sonar's blame and new-code detection
 
       # The same two scripts a new installation runs, so CI is what proves they
       # work -- and everything after them runs as buffalo_user, never as root.
       - name: Create the database and its user
         run: |
           sed "s/<password>/${BUFFALO_DB_PASS}/" database/buffalo_db_user.sql \
-            | mysql -h 127.0.0.1 -uroot -prootroot
+            | mysql -h 127.0.0.1 -uroot
 
       - name: Load the schema and seed data
-        run: mysql -h 127.0.0.1 -uroot -prootroot "${BUFFALO_DB_NAME}" < database/buffalo_data.sql
+        run: mysql -h 127.0.0.1 -uroot "${BUFFALO_DB_NAME}" < database/buffalo_data.sql
 
       - name: Install dependencies
         run: |
@@ -66,12 +73,18 @@ jobs:
               buffalo-webpage:ci php "bin/$script.php"
           done
 
+      # The image that ships plus a coverage driver, which it has no use for.
+      # Mounted at its own path rather than /app, because the coverage report
+      # holds absolute paths and Sonar looks for those files on the runner.
       - name: Run the test suite
         run: |
-          docker run --rm --network host -v "$PWD:/app" -w /app \
+          printf 'FROM buffalo-webpage:ci\nRUN pecl install pcov-1.0.12 && docker-php-ext-enable pcov\n' \
+            | docker build -t buffalo-webpage:ci-coverage -
+          docker run --rm --network host -v "$PWD:$PWD" -w "$PWD" \
             -e BUFFALO_DB_HOST -e BUFFALO_DB_PORT -e BUFFALO_DB_NAME \
             -e BUFFALO_DB_USER -e BUFFALO_DB_PASS \
-            buffalo-webpage:ci vendor/bin/phpunit
+            buffalo-webpage:ci-coverage vendor/bin/phpunit \
+            --coverage-clover coverage/clover.xml --log-junit coverage/junit.xml
 
       - name: Start the application
         run: |
@@ -89,6 +102,12 @@ jobs:
 
       - name: Verify the golden master
         run: bash ./tests/verify-golden.sh http://127.0.0.1
+
+      # Pull requests and master only: a branch is analysed through its pull
+      # request. Settings are in sonar-project.properties.
+      - name: SonarQube analysis
+        if: env.SONAR_TOKEN != '' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/master')
+        uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
 
       - name: Application log
         if: failure()

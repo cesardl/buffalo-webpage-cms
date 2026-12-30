@@ -163,6 +163,14 @@ Values that vary per run are normalised at capture time, or every comparison wou
 
 `.github/workflows/ci.yml` runs both of these on every push, against a MySQL 9.7 service and the image that actually ships, signed in as `buffalo_user`.
 
+**SonarQube Cloud** is the last step of the same workflow, on pull requests and on `master`. Its settings are in `sonar-project.properties`.
+
+- It needs the `SONAR_TOKEN` repository secret and is skipped without it, as on fork and Dependabot pull requests.
+- **Keep Automatic Analysis off in SonarQube Cloud**: the scan in CI fails while it is on.
+- The tests run in the shipping image plus `pcov`, built on the spot; the image itself has no coverage driver. The repository is mounted at its own path there, because the report holds absolute paths and Sonar has to find the same files.
+- **Coverage counts PHPUnit only, never the golden master.** The repositories are at 98% and the controllers at 0%, for 37% of `src/`. The quality gate the other projects use wants 80% on new code, so a pull request that adds much to a controller fails it unless it brings a unit test.
+- Passwords stay off the command line in `ci.yml` (`MYSQL_PWD`, not `-p`). Sonar reports one there as a blocker, throwaway or not.
+
 What the harness cannot see: it adds a CSRF token to every POST it sends, so a page whose own JavaScript forgets one still looks right in the snapshots. That is how the administrator's vehicle-class dropdown came to answer 403 for a while with all 32 routes still matching.
 
 The `action*.php` endpoints are covered only signed out, where they exit before touching the database. Their successful write paths are exercised by hand, not pinned — that still wants integration tests.
